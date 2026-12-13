@@ -4,20 +4,23 @@
 
 #include <chrono>
 #include <functional>
+#include <optional>
 #include <thread>
 #include <string>
 #include <vector>
 
 #include "bentrix_mcp.hpp"
+#include "bentrix_records.hpp"
 
 namespace bentrix::mcp {
 
 /// What an order came to. ok() unless refused; outcome is the venue's word; a refusal's reason is the venue's own
 /// sentence, kind the word a program branches on, remedy what to change and docs the page (each null when absent).
 /// raw is the whole answer.
-struct Answer {
+struct [[nodiscard]] Answer {
     std::string outcome;
-    Json reason, kind, remedy, docs, ticket, order;
+    std::optional<std::string> reason, kind, remedy, docs;
+    std::optional<int64_t> ticket, order;
     Json raw;
 
     explicit Answer(const Json &answer) : raw(answer) {
@@ -25,14 +28,22 @@ struct Answer {
             if (!answer[k].is_null()) return answer[k];
             return answer["last_answer"][k];
         };
-        Json o = get("outcome");
-        outcome = o.is_string() && !o.str().empty() ? o.str() : "sent";
-        reason = get("reason");
-        kind = get("kind");
-        remedy = get("remedy");
-        docs = get("docs");
-        ticket = get("ticket");
-        order = get("order");
+        auto text = [&](const char *k) -> std::optional<std::string> {
+            Json v = get(k);
+            return v.is_string() ? std::optional<std::string>(v.str()) : std::nullopt;
+        };
+        auto number = [&](const char *k) -> std::optional<int64_t> {
+            Json v = get(k);
+            return v.is_number() ? std::optional<int64_t>(int64_t(v.num())) : std::nullopt;
+        };
+        outcome = text("outcome").value_or("");
+        if (outcome.empty()) outcome = "sent";
+        reason = text("reason");
+        kind = text("kind");
+        remedy = text("remedy");
+        docs = text("docs");
+        ticket = number("ticket");
+        order = number("order");
     }
 
     bool ok() const { return outcome != "refused"; }
@@ -41,7 +52,7 @@ struct Answer {
 /// A refusal raised, when the workbench was opened with raise_refusals: the answer is on it.
 struct Refused : Error {
     Answer answer;
-    explicit Refused(const Answer &a) : Error(a.reason.is_string() ? a.reason.str() : a.outcome), answer(a) {}
+    explicit Refused(const Answer &a) : Error(a.reason.value_or(a.outcome)), answer(a) {}
 };
 
 /// buy's optional arguments: a setter each; one not set is absent.
@@ -342,10 +353,10 @@ class Bench {
     }
 
     /// A pending order: kind buy_limit, sell_limit, buy_stop, sell_stop, buy_stop_limit or sell_stop_limit.
-    Answer pending(const std::string & kind, double price, double lots, const PendingOptions &opts = PendingOptions()) {
+    Answer pending(OrderKind kind, double price, double lots, const PendingOptions &opts = PendingOptions()) {
         mount();
         Object a{{"bench", Json(uri)}};
-        put(a, "kind", Json(kind));
+        put(a, "kind", Json(wire(kind)));
         put(a, "price", Json(price));
         put(a, "volume", Json(lots));
         put(a, "symbol", Json(symbol(opt(opts.values, "symbol"))));
@@ -404,11 +415,12 @@ class Bench {
     }
 
     /// A group of orders under a label: its number, for buy's and close_all's group.
-    Json group(const std::string & label) {
+    std::optional<int64_t> group(const std::string & label) {
         mount();
         Object a{{"bench", Json(uri)}};
         put(a, "label", Json(label));
-        return door_("group_open", Json(a))["group"];
+        Json n = door_("group_open", Json(a))["group"];
+        return n.is_number() ? std::optional<int64_t>(int64_t(n.num())) : std::nullopt;
     }
 
     /// A trailing stop at points from the price, the venue's own.
@@ -429,10 +441,10 @@ class Bench {
     }
 
     /// What an order would cost and hold - its margin, its money a point, its price - sending nothing.
-    Json preview(const std::string & side, double lots, const PreviewOptions &opts = PreviewOptions()) {
+    Json preview(Side side, double lots, const PreviewOptions &opts = PreviewOptions()) {
         mount();
         Object a{{"bench", Json(uri)}};
-        put(a, "side", Json(side));
+        put(a, "side", Json(wire(side)));
         put(a, "volume", Json(lots));
         put(a, "symbol", Json(symbol(opt(opts.values, "symbol"))));
         return door_("order_preview", Json(a));
@@ -445,7 +457,7 @@ class Bench {
     }
 
     /// The last closed candles of interval, oldest first.
-    Json bars(const BarsOptions &opts = BarsOptions()) {
+    std::vector<Candle> bars(const BarsOptions &opts = BarsOptions()) {
         mount();
         Object a{{"bench", Json(uri)}};
         put(a, "timeframe", or_default(opt(opts.values, "interval"), Json("M1")));
@@ -454,7 +466,9 @@ class Bench {
         Json page = door_("bars_get", Json(a));
         Array rows = page["bars"].is_array() ? page["bars"].arr() : Array();
         if (page["last_forming"] == Json(true) && !rows.empty()) rows.pop_back();
-        return Json(rows);
+        std::vector<Candle> out;
+        for (const auto &row : rows) out.push_back(Candle::from_row(row));
+        return out;
     }
 
     /// The book: positions, orders and the account.
@@ -464,33 +478,33 @@ class Bench {
     }
 
     /// The open positions.
-    Json positions() {
+    std::vector<Position> positions() {
         mount();
-        return list_of(read("book")["positions"]);
+        return detail::many<Position>(read("book")["positions"]);
     }
 
     /// The resting orders.
-    Json orders() {
+    std::vector<Order> orders() {
         mount();
-        return list_of(read("book")["orders"]);
+        return detail::many<Order>(read("book")["orders"]);
     }
 
     /// The account: balance, equity, margin, free margin, currency.
-    Json account() {
+    Account account() {
         mount();
-        return read("account");
+        return Account::from(read("account"));
     }
 
     /// Every deal, oldest first.
-    Json deals() {
+    std::vector<Deal> deals() {
         mount();
-        return stream("deals");
+        return detail::many<Deal>(stream("deals"));
     }
 
     /// The venue's event log, oldest first.
-    Json events() {
+    std::vector<Event> events() {
         mount();
-        return stream("events");
+        return detail::many<Event>(stream("events"));
     }
 
     /// Every order the workbench was sent, oldest first: what it became and when.
@@ -500,9 +514,11 @@ class Bench {
     }
 
     /// The market's bid and ask at the clock, or none.
-    Json quote(const QuoteOptions &opts = QuoteOptions()) {
+    std::optional<Quote> quote(const QuoteOptions &opts = QuoteOptions()) {
         mount();
-        return quote_of(read("quotes"), Json(symbol(opt(opts.values, "symbol"))).str());
+        Json q = quote_of(read("quotes"), Json(symbol(opt(opts.values, "symbol"))).str());
+        if (q.is_null()) return std::nullopt;
+        return Quote::from(q);
     }
 
     /// A market's facts as numbers: digits, point, contract, volumes, stops level, swaps, sessions.
@@ -532,18 +548,21 @@ class Bench {
     }
 
     /// To the next close of interval: the closed candle and where the clock stands, or none where it moves no further.
-    Json step(const StepOptions &opts = StepOptions()) {
+    std::optional<Candle> step(const StepOptions &opts = StepOptions()) {
         mount();
-        return step_(or_default(opt(opts.values, "interval"), Json("M1")), Json(symbol(opt(opts.values, "symbol"))));
+        Json got = step_(or_default(opt(opts.values, "interval"), Json("M1")), Json(symbol(opt(opts.values, "symbol"))));
+        if (got.is_null()) return std::nullopt;
+        return Candle::from(got);
     }
 
     /// Forward to a moment, at most the days' last; where the clock stands.
-    Json advance(const Json & to) {
+    std::optional<int64_t> advance(const Json & to) {
         mount();
         Object a{{"bench", Json(uri)}};
         a["stop_at_end"] = Json(true);
         put(a, "to_ms", Json(to));
-        return door_("replay_seek", Json(a))["cursor_ms"];
+        Json n = door_("replay_seek", Json(a))["cursor_ms"];
+        return n.is_number() ? std::optional<int64_t>(int64_t(n.num())) : std::nullopt;
     }
 
     /// Back to a moment; refused with its door when that would undo a deal, unless undo_deals.

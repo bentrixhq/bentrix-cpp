@@ -35,6 +35,7 @@
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -550,8 +551,14 @@ class Job {
     const std::string &handle() const { return handle_; }
     Json status();
     void cancel();
-    /// Poll until the job completes or fails; a timeout of 0 waits as long as it takes.
-    Json wait(double timeout_s = 0, double poll_s = 0.5);
+    /// Poll until the job completes or fails; a timeout of zero waits as long as it takes.
+    /// @param timeout How long to wait, as a std::chrono duration.
+    /// @param poll How long between two looks at the job.
+    Json wait(std::chrono::duration<double> timeout = std::chrono::duration<double>::zero(), std::chrono::duration<double> poll = std::chrono::milliseconds(500));
+    /// The same, with the times as seconds.
+    [[deprecated("pass std::chrono durations: job.wait(std::chrono::seconds(60))")]] Json wait(double timeout_s, double poll_s = 0.5) {
+        return wait(std::chrono::duration<double>(timeout_s), std::chrono::duration<double>(poll_s));
+    }
 
   private:
     Client &c_;
@@ -616,8 +623,8 @@ class Client {
     /// true means the workbench's clock went back behind `after`: what came after it comes again, from
     /// `next`. A call answered busy or expired is asked again, five times half a second apart (the
     /// strict audit of 2026-11-04, S4).
-    Json wait_for(const std::string &tpl, const Json &vars, const std::string &after = "", int64_t timeout_ms = 30000) {
-        Object args{{"uri", Json(detail::expand_template(tpl, vars))}, {"timeout_ms", Json(timeout_ms)}};
+    Json wait_for(const std::string &tpl, const Json &vars, const std::string &after = "", std::chrono::milliseconds timeout = std::chrono::seconds(30)) {
+        Object args{{"uri", Json(detail::expand_template(tpl, vars))}, {"timeout_ms", Json(int64_t(timeout.count()))}};
         if (!after.empty()) args["after"] = Json(after);
         const Json request(std::move(args));
         for (int attempt = 0;; ++attempt) {
@@ -628,6 +635,11 @@ class Client {
                 std::this_thread::sleep_for(std::chrono::milliseconds(500));
             }
         }
+    }
+
+    /// The same, with the wait as a number of milliseconds.
+    [[deprecated("pass a std::chrono duration: std::chrono::seconds(30)")]] Json wait_for(const std::string &tpl, const Json &vars, const std::string &after, int64_t timeout_ms) {
+        return wait_for(tpl, vars, after, std::chrono::milliseconds(timeout_ms));
     }
 
     /// Refuse a server on another major line of the catalogue.
@@ -711,16 +723,16 @@ inline void Job::cancel() {
     if (!handle_.empty()) c_.call("job_cancel", Json(Object{{"job", Json(handle_)}}));
 }
 
-inline Json Job::wait(double timeout_s, double poll_s) {
+inline Json Job::wait(std::chrono::duration<double> timeout, std::chrono::duration<double> poll) {
     if (handle_.empty()) return result_;
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeout_s);
+    auto deadline = std::chrono::steady_clock::now() + timeout;
     for (;;) {
         Json st = status();
         std::string s = st["status"].is_string() ? st["status"].str() : "";
         if (s == "completed") return st["result"].is_null() ? Json(Object{}) : st["result"];
         if (s == "failed" || s == "cancelled") throw Error("job " + handle_ + " " + s + ": " + (st["message"].is_string() ? st["message"].str() : ""));
-        if (timeout_s > 0 && std::chrono::steady_clock::now() >= deadline) throw Error("job " + handle_ + " is still " + s);
-        std::this_thread::sleep_for(std::chrono::duration<double>(poll_s));
+        if (timeout.count() > 0 && std::chrono::steady_clock::now() >= deadline) throw Error("job " + handle_ + " is still " + s);
+        std::this_thread::sleep_for(poll);
     }
 }
 
@@ -741,6 +753,26 @@ inline std::string read_file(const std::string &path) {
     std::ostringstream s;
     s << f.rdbuf();
     return s.str();
+}
+
+/// The agents folder of the running application: the folder its pointer names, else agents_dir(). A signed-in Bentrix keeps
+/// endpoint.json and local.secret in the account's own folder and writes agents-folder.json {folder, pid} (no secret) at the
+/// well-known folder; the pointer is followed only while its process lives and the folder holds an endpoint file.
+inline std::string current_agents_dir(const std::string &well_known = agents_dir()) {
+    try {
+        Json doc = Json::parse(read_file(well_known + "/agents-folder.json"));
+        if (!doc["folder"].is_string() || doc["folder"].str().empty() || doc["pid"].is_null()) return well_known;
+        const std::string folder = doc["folder"].str();
+#ifndef _WIN32
+        auto pid = pid_t(doc["pid"].num());
+        if (::kill(pid, 0) != 0 && errno != EPERM) return well_known;
+#endif
+        std::ifstream endpoint(folder + "/endpoint.json", std::ios::binary);
+        if (!endpoint) return well_known;
+        return folder;
+    } catch (const std::exception &) {
+        return well_known;  // no pointer, or one that does not read
+    }
 }
 
 inline std::string read_endpoint(const std::string &folder) {
@@ -798,10 +830,101 @@ inline std::string pair(const std::string &url, const std::string &secret, const
     return doc["token"].str();
 }
 
-/// Find the running application and get a token: {url, token}. Empty arguments take the defaults.
-inline std::pair<std::string, std::string> discover(const std::string &agents_folder = "", const std::string &name = "") {
-    std::string folder = agents_folder.empty() ? agents_dir() : agents_folder;
+/// The key to present, if there is one: `key` if it is not blank, else BENTRIX_AGENT_KEY. A key is the bearer itself: nothing is paired and local.secret is not read.
+inline std::string key_of(const std::string &key = "") {
+    auto trim = [](std::string s) {
+        const char *ws = " \t\r\n";
+        s.erase(0, s.find_first_not_of(ws));
+        s.erase(s.find_last_not_of(ws) + 1);
+        return s;
+    };
+    std::string k = trim(key);
+    if (!k.empty()) return k;
+    const char *env = std::getenv("BENTRIX_AGENT_KEY");
+    return env ? trim(env) : std::string();
+}
+
+/// A key for another computer ("bxr_...") is carried by the engine library (libbentrix), which opens the link and answers a door on this computer's loopback.
+/// The library is found at BENTRIX_FFI (the file), BENTRIX_FFI_DIR (its folder), or by the system's own search. The link stays open until the process ends.
+inline bool is_remote_key(const std::string &key) { return key.rfind("bxr_", 0) == 0; }
+
+namespace detail {
+struct EngineLib {
+    char *(*open)(const char *, const char *) = nullptr;
+    int (*close)(uint64_t) = nullptr;
+    void (*release)(char *) = nullptr;
+    const char *(*last_error)() = nullptr;
+};
+
+inline void *engine_open(const std::string &file) {
+#ifdef _WIN32
+    return (void *)::LoadLibraryA(file.c_str());
+#else
+    return ::dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+#endif
+}
+
+inline void *engine_symbol(void *h, const char *name) {
+#ifdef _WIN32
+    return (void *)::GetProcAddress((HMODULE)h, name);
+#else
+    return ::dlsym(h, name);
+#endif
+}
+
+inline EngineLib &engine() {
+    static EngineLib lib;
+    if (lib.open) return lib;
+#ifdef _WIN32
+    const std::string name = "libbentrix.dll";
+#elif defined(__APPLE__)
+    const std::string name = "libbentrix.dylib";
+#else
+    const std::string name = "libbentrix.so";
+#endif
+    std::vector<std::string> candidates;
+    const char *file = std::getenv("BENTRIX_FFI"), *dir = std::getenv("BENTRIX_FFI_DIR");
+    if (file && *file) candidates.push_back(file);
+    if (dir && *dir) candidates.push_back(std::string(dir) + "/" + name);
+    candidates.push_back(name);
+    void *h = nullptr;
+    for (const auto &c : candidates)
+        if ((h = engine_open(c))) break;
+    if (!h) throw NotRunning("Bentrix's engine library (" + name + ") was not found: a key for another computer is carried by it. It is installed with Bentrix; or set BENTRIX_FFI to the file, or BENTRIX_FFI_DIR to its folder");
+    EngineLib found;
+    *(void **)(&found.open) = engine_symbol(h, "bx_link_open");
+    *(void **)(&found.close) = engine_symbol(h, "bx_link_close");
+    *(void **)(&found.release) = engine_symbol(h, "bx_free");
+    *(void **)(&found.last_error) = engine_symbol(h, "bx_last_error");
+    if (!found.open || !found.close || !found.release || !found.last_error) throw Error("Bentrix's engine library does not hold keys for another computer: update Bentrix");
+    lib = found;
+    return lib;
+}
+}  // namespace detail
+
+/// The door of the link of a key for another computer: {url, token}.
+inline std::pair<std::string, std::string> link_door(const std::string &key) {
+    detail::EngineLib &lib = detail::engine();
+    char *said = lib.open(key.c_str(), nullptr);
+    if (!said) throw PairingRefused(lib.last_error() ? lib.last_error() : "the link was refused");
+    Json doc;
+    try {
+        doc = Json::parse(said);
+    } catch (const std::exception &) {
+    }
+    lib.release(said);
+    if (!doc["url"].is_string() || !doc["token"].is_string()) throw Error("the engine library's link answered something that is not a door");
+    return {doc["url"].str(), doc["token"].str()};
+}
+
+/// Find the running application and get a token: {url, token}. Empty arguments take the defaults. With a key made on this computer (given, or BENTRIX_AGENT_KEY) the key is the token and nothing is paired;
+/// a key for another computer ("bxr_...") is carried by the engine library's link and needs no application here.
+inline std::pair<std::string, std::string> discover(const std::string &agents_folder = "", const std::string &name = "", const std::string &key = "") {
+    std::string presented = key_of(key);
+    if (is_remote_key(presented)) return link_door(presented);
+    std::string folder = agents_folder.empty() ? current_agents_dir() : agents_folder;
     std::string url = read_endpoint(folder);
+    if (!presented.empty()) return {url, presented};
     return {url, pair(url, read_secret(folder), name.empty() ? default_name() : name)};
 }
 

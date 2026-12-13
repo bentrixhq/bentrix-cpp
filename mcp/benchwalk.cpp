@@ -22,7 +22,7 @@ static void check(bool held, const std::string &what) {
     if (!held) throw Error("FAILED: " + what);
 }
 
-static bool has(const Json &v, const std::string &needle) { return v.is_string() && v.str().find(needle) != std::string::npos; }
+static bool has(const std::optional<std::string> &v, const std::string &needle) { return v && v->find(needle) != std::string::npos; }
 
 int main() {
     try {
@@ -40,58 +40,72 @@ int main() {
         auto markets = bench.markets();
         check(markets.size() == 1 && markets[0] == "XAUUSD", "the markets");
         Answer refused = bench.buy(0.001);
-        check(!refused.ok() && refused.kind.is_string() && refused.kind.str() == "volume_out_of_range", "the refusal: " + refused.raw.dump());
-        const std::string docs = refused.docs.is_string() ? refused.docs.str() : "";
+        check(!refused.ok() && refused.kind && *refused.kind == "volume_out_of_range", "the refusal: " + refused.raw.dump());
+        const std::string docs = refused.docs.value_or("");
         const std::string tail = "go/concept.volume/";
-        check(refused.reason.is_string() && has(refused.remedy, "volume_min") && docs.size() >= tail.size() && docs.compare(docs.size() - tail.size(), tail.size(), tail) == 0, "the refusal's words: " + refused.raw.dump());
-        Json first = bench.step(StepOptions().interval("H1"));
-        check(!first.is_null() && first["time"].num() > 0 && first["close"].num() > 0, "the first step: " + first.dump());
-        Json group = bench.group("walk");
-        check(group.is_number() && group.num() == 1, "a group's number: " + group.dump());
-        Json closed = bench.bars(BarsOptions().interval("H1").limit(5));
-        check(closed.is_array() && closed.arr().size() == 1 && closed[0][0].num() == first["time"].num(), "the closed candles: " + closed.dump());
-        Json q = bench.quote();
-        check(!q.is_null() && q["ask"].num() > q["bid"].num(), "the quote: " + q.dump());
-        double sl = std::nearbyint(q["ask"].num() - 30.0), tp = std::nearbyint(q["ask"].num() + 30.0);
+        check(refused.reason && has(refused.remedy, "volume_min") && docs.size() >= tail.size() && docs.compare(docs.size() - tail.size(), tail.size(), tail) == 0, "the refusal's words: " + refused.raw.dump());
+        std::optional<Candle> first = bench.step(StepOptions().interval("H1"));
+        check(first && first->time > 0 && first->close > 0, "the first step");
+        std::optional<int64_t> group = bench.group("walk");
+        check(group && *group == 1, "a group's number");
+        std::vector<Candle> closed = bench.bars(BarsOptions().interval("H1").limit(5));
+        check(closed.size() == 1 && closed[0].time == first->time, "the closed candles");
+        std::optional<Quote> q = bench.quote();
+        check(q && q->ask > q->bid, "the quote");
+        double sl = std::nearbyint(q->ask - 30.0), tp = std::nearbyint(q->ask + 30.0);
         check(bench.buy(0.1, BuyOptions().sl(sl).tp(tp)).ok(), "the buy");
         bench.step(StepOptions().interval("H1"));
-        Json positions = bench.positions();
-        check(positions.arr().size() == 1, "the positions: " + positions.dump());
-        Json p = positions[0];
-        check(p["side"].str() == "buy" && p["volume"].num() == 0.1 && p["sl"].num() == sl && p["tp"].num() == tp, "the position: " + p.dump());
+        std::vector<Position> positions = bench.positions();
+        check(positions.size() == 1, "the positions");
+        Position p = positions[0];
+        check(p.side == Side::buy && p.volume == 0.1 && p.sl == sl && p.tp == tp, "the position");
         check(bench.modify(p, ModifyOptions().sl(sl + 5.0)).ok(), "the modify");
-        Json moved = bench.positions()[0];
-        check(moved["sl"].num() == sl + 5.0 && moved["tp"].num() == tp, "only what was named changes: " + moved.dump());
+        Position moved = bench.positions()[0];
+        check(moved.sl == sl + 5.0 && moved.tp == tp, "only what was named changes");
         check(bench.close(moved, CloseOptions().lots(0.04)).ok(), "the part closed");
         bench.step(StepOptions().interval("H1"));
-        Json rest = bench.positions()[0];
-        check(rest["volume"].num() == 0.06, "the rest: " + rest.dump());
+        Position rest = bench.positions()[0];
+        check(rest.volume == 0.06, "the rest");
         check(bench.close_all().ok(), "close_all");
         bench.step(StepOptions().interval("H1"));
-        check(bench.positions().arr().empty(), "a position stayed");
+        check(bench.positions().empty(), "a position stayed");
+        // A resting order, read typed, then cancelled: the book is empty again.
+        check(bench.pending(OrderKind::buy_limit, std::nearbyint(q->bid - 20), 0.1).ok(), "the pending order");
+        std::vector<Order> resting = bench.orders();
+        check(resting.size() == 1 && resting[0].kind == OrderKind::buy_limit && resting[0].volume == 0.1 && resting[0].price == std::nearbyint(q->bid - 20) && resting[0].ticket > 0, "the resting order");
+        check(bench.cancel(resting[0]).ok() && bench.orders().empty(), "the order cancelled");
         Answer nothing = bench.close_all();
         check(nothing.ok() && nothing.raw["closed"].is_number() && nothing.raw["closed"].num() == 0, "close_all with nothing open: " + nothing.raw.dump());
-        Json account = bench.account();
-        check(account["equity"].num() == account["balance"].num() && account["balance"].num() != 10000.0, "the account: " + account.dump());
-        Json deals = bench.deals();
+        Account account = bench.account();
+        check(account.equity == account.balance && account.balance != 10000.0, "the account");
+        std::vector<Deal> deals = bench.deals();
+        // Every record kind read typed: no field the walk's own state fills is missing (an absent number reads NaN, a whole one 0).
+        check(!std::isnan(account.balance) && !std::isnan(account.equity) && !std::isnan(account.margin) && !std::isnan(account.free_margin), "the account's numbers");
+        check(!deals.empty(), "the deals");
+        for (const auto &d : deals)
+            check(d.ticket > 0 && d.price > 0 && d.volume > 0 && d.time_ms > 0 && !std::isnan(d.profit) && !std::isnan(d.commission) && !std::isnan(d.swap) && d.symbol == "XAUUSD" && d.side != Side::unknown && d.entry != DealEntry::unknown, "the deal's fields");
+        std::vector<Event> log = bench.events();
+        check(!log.empty() && log[0].seq >= 0 && log[0].time_ms > 0 && !log[0].type.empty(), "the events' fields");
+        check(p.ticket > 0 && p.price_open > 0 && p.price_current > 0 && p.opened_ms > 0 && !std::isnan(p.commission) && !std::isnan(p.swap) && !std::isnan(p.profit) && p.symbol == "XAUUSD", "the position's fields");
+        check(q->bid > 0 && q->ask > 0 && q->digits > 0 && q->at_ms && *q->at_ms > 0 && first->open > 0 && first->high > 0 && first->low > 0, "the quote's and the candle's fields");
         int ins = 0, outs = 0;
         Array seen_deals;
-        for (const auto &d : deals.arr()) {
-            if (d["entry"].str() == "in") ins++;
-            if (d["entry"].str() == "out") outs++;
-            seen_deals.push_back(Json(Array{d["entry"], d["side"], d["volume"]}));
+        for (const auto &d : deals) {
+            if (d.entry == DealEntry::in) ins++;
+            if (d.entry == DealEntry::out) outs++;
+            seen_deals.push_back(Json(Array{Json(std::string(wire(d.entry))), Json(std::string(wire(d.side))), Json(d.volume)}));
         }
-        check(ins == 1 && outs == 2, "the deals: " + deals.dump());
+        check(ins == 1 && outs == 2, "the deals");
         // A value read off an answer that is not kept: the loop a person writes first. The answer is a temporary, and
         // what is read from it must not be a reference into it.
         size_t logged = 0;
-        for (const auto &event : bench.events().arr()) logged += event["seq"].is_number() ? 1 : 0;
-        check(logged >= 6 && bench.account()["currency"].str() == "USD", "the events of an answer not kept");
+        for (const auto &event : bench.events()) logged += event.seq > 0 ? 1 : 0;
+        check(logged >= 6 && bench.account().currency == "USD", "the events of an answer not kept");
         Bench kept = bench.keep("kept");
-        check(kept.positions().arr().empty(), "the kept workbench reads");
+        check(kept.positions().empty(), "the kept workbench reads");
         // Past the days' end, advance stands at their last moment, by either door.
-        Json end = bench.advance(Json(int64_t(4102444800000LL)));
-        check(end.is_number() && end.num() > 0 && end.num() < 4102444800000.0, "the days' end: " + end.dump());
+        std::optional<int64_t> end = bench.advance(Json(int64_t(4102444800000LL)));
+        check(end && *end > 0 && *end < 4102444800000LL, "the days' end");
         if (b) {
             // A workbench resource by its address: the same book as by its three parts.
             std::vector<std::string> p;
@@ -100,7 +114,7 @@ int main() {
             std::string by_parts = b->trade.book(TradeApi::BookArgs(p[0], p[1], p[3])).dump();
             check(b->trade.book(TradeApi::BookArgs(bench.uri)).dump() == by_parts, "the book by its address");
         }
-        Json seen(Object{{"refused", Json(Array{Json(refused.outcome), refused.kind, refused.reason})}, {"first", first}, {"group", group}, {"bars", Json(Array{closed[0][0]})}, {"deals", Json(seen_deals)}, {"balance", account["balance"]}, {"end", end}});
+        Json seen(Object{{"refused", Json(Array{Json(refused.outcome), refused.kind ? Json(*refused.kind) : Json(), refused.reason ? Json(*refused.reason) : Json()})}, {"first", Json(Object{{"time", Json(first->time)}, {"open", Json(first->open)}, {"high", Json(first->high)}, {"low", Json(first->low)}, {"close", Json(first->close)}, {"volume", Json(first->volume)}})}, {"group", Json(*group)}, {"bars", Json(Array{Json(closed[0].time)})}, {"deals", Json(seen_deals)}, {"balance", Json(account.balance)}, {"end", Json(*end)}});
         std::printf("%s\nPASS\n", seen.dump().c_str());
         return 0;
     } catch (const std::exception &e) {

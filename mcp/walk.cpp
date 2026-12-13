@@ -19,7 +19,9 @@ static void check(bool held, const std::string &what) {
 int main() {
     try {
         auto b = Bentrix::connect("cpp-walk");
-        Json state = b.workspace.get_state(WorkspaceApi::GetStateArgs());
+        Json state = b.workspace.get_state();
+        // A call by its required arguments alone is the call with its arguments object: the same request, so the same answer.
+        check(b.workspace.get_state(WorkspaceApi::GetStateArgs()).dump() == state.dump(), "get_state() and get_state(GetStateArgs()) answered differently");
         std::string bench = state["laboratories"][0]["benches"][0]["uri"].str();
         std::vector<std::string> p;
         {
@@ -27,8 +29,9 @@ int main() {
             std::istringstream in(rest);
             while (std::getline(in, part, '/')) p.push_back(part);
         }
-        Json book = b.trade.book(TradeApi::BookArgs(p[0], p[1], p[3]));
+        Json book = b.trade.book(p[0], p[1], p[3]);
         check(book["positions"].is_array(), "the book did not read: " + book.dump());
+        check(b.trade.book(TradeApi::BookArgs(p[0], p[1], p[3])).dump() == book.dump(), "book(home, owner, bench) and book(BookArgs(...)) answered differently");
         std::string said;
         try {
             b.call("no_such_tool");
@@ -44,16 +47,16 @@ int main() {
         Array rewards;
         Array hashes{start["info"]["ledger_hash"]};
         for (int a : {1, 1, 2, 0, 2, 2, 1, 0, 1, 2, 0, 1}) {
-            Json s = b.strategy.env_step(StrategyApi::EnvStepArgs(env, Json(a)));
+            Json s = b.strategy.env_step(env, Json(a));
             rewards.push_back(Json(s["reward"].num()));
             hashes.push_back(s["info"]["ledger_hash"]);
             if (s["terminated"].boolean() || s["truncated"].boolean()) break;
         }
-        b.strategy.env_close(StrategyApi::EnvCloseArgs(env));
+        b.strategy.env_close(env);
         // A tool's own refusal (isError), not a request the wire refused.
         std::string refusal;
         try {
-            b.strategy.env_step(StrategyApi::EnvStepArgs(env, Json(0)));
+            b.strategy.env_step(env, Json(0));
         } catch (const ToolError &e) {
             refusal = e.what();
         }
