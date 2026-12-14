@@ -255,8 +255,8 @@ struct Position {
     /// The price it opened at. (`price_open`)
     double entry() const { return price_open; }
 
-    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field (`position.ticket`).
-    [[deprecated("read the field: position.ticket")]] Json operator[](const char *key) const { return raw[key]; }
+    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field as a member of the position.
+    [[deprecated("read the field as a member of the position, not by its key")]] Json operator[](const char *key) const { return raw[key]; }
 
     /// A position from the engine's answer; a key this SDK does not know is ignored.
     static Position from(const Json &j) {
@@ -322,8 +322,8 @@ struct Order {
     /// Its volume, in lots. (`volume`)
     double lots() const { return volume; }
 
-    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field (`order.ticket`).
-    [[deprecated("read the field: order.ticket")]] Json operator[](const char *key) const { return raw[key]; }
+    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field as a member of the order.
+    [[deprecated("read the field as a member of the order, not by its key")]] Json operator[](const char *key) const { return raw[key]; }
 
     /// A order from the engine's answer; a key this SDK does not know is ignored.
     static Order from(const Json &j) {
@@ -396,8 +396,8 @@ struct Account {
     /// The highest equity since the workbench began. (`peak_equity`)
     std::optional<double> peak() const { return peak_equity; }
 
-    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field (`account.bench`).
-    [[deprecated("read the field: account.bench")]] Json operator[](const char *key) const { return raw[key]; }
+    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field as a member of the account.
+    [[deprecated("read the field as a member of the account, not by its key")]] Json operator[](const char *key) const { return raw[key]; }
 
     /// A account from the engine's answer; a key this SDK does not know is ignored.
     static Account from(const Json &j) {
@@ -472,8 +472,8 @@ struct Deal {
     /// Its volume, in lots. (`volume`)
     double lots() const { return volume; }
 
-    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field (`deal.ticket`).
-    [[deprecated("read the field: deal.ticket")]] Json operator[](const char *key) const { return raw[key]; }
+    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field as a member of the deal.
+    [[deprecated("read the field as a member of the deal, not by its key")]] Json operator[](const char *key) const { return raw[key]; }
 
     /// A deal from the engine's answer; a key this SDK does not know is ignored.
     static Deal from(const Json &j) {
@@ -540,8 +540,8 @@ struct Event {
     /// Its group.
     std::optional<int64_t> group;
 
-    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field (`event.seq`).
-    [[deprecated("read the field: event.seq")]] Json operator[](const char *key) const { return raw[key]; }
+    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field as a member of the event.
+    [[deprecated("read the field as a member of the event, not by its key")]] Json operator[](const char *key) const { return raw[key]; }
 
     /// A event from the engine's answer; a key this SDK does not know is ignored.
     static Event from(const Json &j) {
@@ -585,8 +585,8 @@ struct Quote {
     /// The tick's moment. (`at_ms`)
     std::optional<int64_t> time() const { return at_ms; }
 
-    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field (`quote.symbol`).
-    [[deprecated("read the field: quote.symbol")]] Json operator[](const char *key) const { return raw[key]; }
+    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field as a member of the quote.
+    [[deprecated("read the field as a member of the quote, not by its key")]] Json operator[](const char *key) const { return raw[key]; }
 
     /// A quote from the engine's answer; a key this SDK does not know is ignored.
     static Quote from(const Json &j) {
@@ -618,8 +618,8 @@ struct Tick {
     /// MetaTrader's flags.
     int64_t flags = 0;
 
-    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field (`tick.time_ms`).
-    [[deprecated("read the field: tick.time_ms")]] Json operator[](const char *key) const { return raw[key]; }
+    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field as a member of the tick.
+    [[deprecated("read the field as a member of the tick, not by its key")]] Json operator[](const char *key) const { return raw[key]; }
 
     /// A tick from the engine's answer; a key this SDK does not know is ignored.
     static Tick from(const Json &j) {
@@ -655,8 +655,8 @@ struct Candle {
     /// Its open time, as a strategy's Bar names it. (`time`)
     int64_t time_ms() const { return time; }
 
-    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field (`candle.time`).
-    [[deprecated("read the field: candle.time")]] Json operator[](const char *key) const { return raw[key]; }
+    /// The answer's key, as the SDK read it before its fields were members. For one MINOR; read the field as a member of the candle.
+    [[deprecated("read the field as a member of the candle, not by its key")]] Json operator[](const char *key) const { return raw[key]; }
 
     /// A candle from the engine's answer; a key this SDK does not know is ignored.
     static Candle from(const Json &j) {
