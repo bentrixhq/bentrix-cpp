@@ -6,8 +6,10 @@
 //   link: -lbentrix
 #pragma once
 
+#include <clocale>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -37,6 +39,22 @@ inline void done(int status) {
 }
 
 // ---- a small JSON value -----------------------------------------------------------------------------
+
+/// The number `text` begins with, and how many of its characters it is (0: none) - with a point whatever the program's locale: under one that writes 1,5
+/// (`setlocale`, which a window's toolkit calls) the C library reads 1.5 as 1.
+inline double number_at(const std::string &text, std::size_t &used) {
+    std::size_t n = 0;
+    while (n < text.size() && ((text[n] >= '0' && text[n] <= '9') || text[n] == '+' || text[n] == '-' || text[n] == '.' || text[n] == 'e' || text[n] == 'E')) n++;
+    std::string t = text.substr(0, n);
+    const std::string point = std::localeconv()->decimal_point;
+    const auto at = point.empty() || point == "." ? std::string::npos : t.find('.');
+    if (at != std::string::npos) t.replace(at, 1, point);
+    char *end = nullptr;
+    const double d = std::strtod(t.c_str(), &end);
+    used = std::size_t(end - t.c_str());
+    if (used > 0 && at != std::string::npos && used > at) used -= point.size() - 1;
+    return d;
+}
 
 struct Json;
 using Array = std::vector<Json>;
@@ -163,7 +181,8 @@ struct Json {
             i += 4;
         } else {
             size_t used = 0;
-            j.v = std::stod(s.substr(i, 40), &used);
+            j.v = number_at(s.substr(i, 40), used);
+            if (used == 0) throw Error("JSON: not a value");
             i += used;
         }
         return j;

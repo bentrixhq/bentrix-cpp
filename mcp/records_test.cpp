@@ -2,6 +2,7 @@
 // it did not answer, an enumerated word and one this SDK does not know, a candle from a row of bars_get, a position standing in for its ticket.
 //
 // Mutations, each red: number() answering 0 for an absent number; side_of mapping "sell" to buy; a candle row's volume read from index 4.
+#include <clocale>
 #include <cstdio>
 
 #include "bentrix_bench.hpp"
@@ -35,6 +36,16 @@ int main() {
     check(!q.at_ms && !q.time() && q.ask > q.bid, "a quote before the first tick has no moment");
     Account a = Account::from(Json(Object{{"bench", Json(std::string("b"))}, {"balance", Json(int64_t(10000))}, {"equity", Json(10050.5)}, {"free_margin", Json(int64_t(9000))}, {"leverage", Json(int64_t(500))}}));
     check(a.free() == 9000 && a.equity == 10050.5 && a.leverage && *a.leverage == 500 && !a.peak(), "the account");
+    // **A number is the same under a locale that writes 1,5** (2026-12-25), where this computer has one.
+    for (const char *name : {"de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8", "German_Germany.1252"}) {
+        if (!std::setlocale(LC_NUMERIC, name) || std::string(std::localeconv()->decimal_point) != ",") continue;
+        const Json read = Json::parse("[1.5,-0.25,1e3,7]");
+        check(read[0].num() == 1.5 && read[1].num() == -0.25 && read[2].num() == 1000 && read[3].num() == 7, "numbers read under a comma");
+        check(Json(Array{Json(1.5), Json(2103.103)}).dump() == "[1.5,2103.103]", "numbers written under a comma");
+        std::printf("comma: %s\n", name);
+        break;
+    }
+    std::setlocale(LC_NUMERIC, "C");
     std::printf(failed == 0 ? "PASS\n" : "%d failed\n", failed);
     return failed == 0 ? 0 : 1;
 }

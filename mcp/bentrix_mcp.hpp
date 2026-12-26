@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <clocale>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -88,6 +89,29 @@ struct PairingRefused : Error {
 };
 
 // ---- a small JSON value -----------------------------------------------------------------------------
+
+/// **A number is written and read with a point, whatever the program's locale** (`setlocale`: a window's toolkit sets the person's own): under one that
+/// writes 1,5 the C library's printf writes "1,5", which is no JSON number, and its strtod reads 1.5 as 1.
+inline std::string with_a_point(std::string s) {
+    const std::string point = std::localeconv()->decimal_point;
+    const auto at = point.empty() || point == "." ? std::string::npos : s.find(point);
+    if (at != std::string::npos) s.replace(at, point.size(), ".");
+    return s;
+}
+/// The number `text` begins with, and how many of its characters it is (0: none).
+inline double number_at(const std::string &text, std::size_t &used) {
+    std::size_t n = 0;
+    while (n < text.size() && ((text[n] >= '0' && text[n] <= '9') || text[n] == '+' || text[n] == '-' || text[n] == '.' || text[n] == 'e' || text[n] == 'E')) n++;
+    std::string t = text.substr(0, n);
+    const std::string point = std::localeconv()->decimal_point;
+    const auto at = point.empty() || point == "." ? std::string::npos : t.find('.');
+    if (at != std::string::npos) t.replace(at, 1, point);
+    char *end = nullptr;
+    const double d = std::strtod(t.c_str(), &end);
+    used = std::size_t(end - t.c_str());
+    if (used > 0 && at != std::string::npos && used > at) used -= point.size() - 1;
+    return d;
+}
 
 struct Json;
 using Array = std::vector<Json>;
@@ -162,7 +186,7 @@ struct Json {
         char buf[40];
         std::snprintf(buf, sizeof buf, "%.15g", d);
         if (std::strtod(buf, nullptr) != d) std::snprintf(buf, sizeof buf, "%.17g", d);
-        return buf;
+        return with_a_point(buf);
     }
 
     std::string dump() const {
@@ -305,11 +329,10 @@ struct Json {
         if (s.compare(i, 4, "true") == 0) { i += 4; return Json(true); }
         if (s.compare(i, 5, "false") == 0) { i += 5; return Json(false); }
         if (s.compare(i, 4, "null") == 0) { i += 4; return Json(); }
-        const char *start = s.c_str() + i;
-        char *end = nullptr;
-        double d = std::strtod(start, &end);
-        if (end == start) throw Error("JSON: not a value");
-        i += size_t(end - start);
+        size_t used = 0;
+        const double d = number_at(s.substr(i, 64), used);
+        if (used == 0) throw Error("JSON: not a value");
+        i += used;
         return Json(d);
     }
 };
